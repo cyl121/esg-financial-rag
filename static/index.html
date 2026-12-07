@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<!--
+  fin-rag-api 現代 FinTech 前端介面（Step 7）
+  角色：提供使用者透過瀏覽器直接上傳金融 / ESG PDF 文件並進行防幻覺問答。
+  特色：
+  1. 採用 Stripe / 現代 FinTech 設計語言，支援白天／深夜雙模式並以 localStorage 記憶偏好。
+  2. 左右雙欄佈局：左欄管理 PDF 上傳、索引狀態與建議提問；右欄呈現對話、來源頁碼引用卡片與拒答安全提示框。
+  3. 資安防呆：所有動態內容皆透過 DOM 與 textContent 渲染，避免 XSS 攻擊。
+-->
+<html lang="zh-Hant" class="antialiased">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinRAG｜金融與 ESG 文件防幻覺問答系統</title>
+
+  <!-- 防閃爍腳本：在頁面繪製前先讀取 localStorage 主題偏好並套用 dark class -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("finrag-theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (saved === "dark" || (!saved && prefersDark)) {
+          document.documentElement.classList.add("dark");
+        }
+      } catch (e) {
+        // 若瀏覽器停用 localStorage，安全略過並使用預設白天模式
+      }
+    })();
+  </script>
+
+  <!-- 載入 Tailwind CSS CDN，設定 class 模式的暗色主題與 FinTech 色票 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            stripe: {
+              bg: "#F6F9FC",
+              ink: "#0A2540",
+              muted: "#425466",
+              border: "#E3E8EE",
+              accent: "#635BFF",
+              accentHover: "#5851DF",
+              blue: "#0F62FE",
+            },
+            night: {
+              bg: "#0B1120",
+              card: "#0F172A",
+              elevated: "#111827",
+              border: "#1E293B",
+            },
+          },
+          fontFamily: {
+            sans: [
+              "Inter",
+              "Noto Sans TC",
+              "PingFang TC",
+              "Microsoft JhengHei",
+              "system-ui",
+              "sans-serif",
+            ],
+          },
+        },
+      },
+    };
+  </script>
+
+  <!-- 自訂動畫：上傳不定進度條、思考中三點脈動與細緻捲軸 -->
+  <style>
+    @keyframes indeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(250%); }
+    }
+    .animate-indeterminate {
+      animation: indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    @keyframes dotPulse {
+      0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+      40% { opacity: 1; transform: scale(1.1); }
+    }
+    .dot-pulse-1 { animation: dotPulse 1.2s infinite ease-in-out 0s; }
+    .dot-pulse-2 { animation: dotPulse 1.2s infinite ease-in-out 0.2s; }
+    .dot-pulse-3 { animation: dotPulse 1.2s infinite ease-in-out 0.4s; }
+
+    /* 自訂捲軸外觀，讓對話區在日夜模式下都維持清爽 */
+    .fin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+    .fin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .fin-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+    .fin-scroll::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.6); }
+  </style>
+</head>
+
+<body class="min-h-screen bg-stripe-bg text-stripe-ink dark:bg-night-bg dark:text-slate-100 transition-colors duration-200 flex flex-col">
+
+  <!-- ==================== 頂部導覽列 ==================== -->
+  <header class="sticky top-0 z-30 border-b border-stripe-border/90 bg-white/85 backdrop-blur-md dark:border-night-border dark:bg-night-card/85">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
+      <!-- 左側：品牌標誌與系統名稱 -->
+      <div class="flex items-center gap-3">
+        <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-stripe-accent to-stripe-blue text-white shadow-sm">
+          <!-- 文件與盾牌意象圖示 -->
+          <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M9 12l2 2 4-4"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-bold tracking-tight text-stripe-ink dark:text-white sm:text-lg">FinRAG</h1>
+            <span class="hidden rounded-full bg-stripe-accent/10 px-2 py-0.5 text-[11px] font-semibold text-stripe-accent dark:bg-sky-400/15 dark:text-sky-300 sm:inline-block">
+              防幻覺混合檢索
+            </span>
+          </div>
+          <p class="text-xs text-stripe-muted dark:text-slate-400">金融／ESG 文件智慧問答與原文頁碼查核</p>
+        </div>
+      </div>
+
+      <!-- 右側：索引狀態膠囊、API 文件連結、日夜模式切換 -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <div id="headerStatusBadge" class="hidden items-center gap-1.5 rounded-full border border-stripe-border bg-stripe-bg px-3 py-1 text-xs font-medium text-stripe-muted dark:border-night-border dark:bg-night-elevated dark:text-slate-300 md:inline-flex">
+          <span id="headerStatusDot" class="h-2 w-2 rounded-full bg-slate-400"></span>
+          <span id="headerStatusText">尚未載入文件</span>
+        </div>
+
+        <a href="/docs" target="_blank" rel="noopener noreferrer"
+           class="inline-flex items-center gap-1.5 rounded-lg border border-stripe-border bg-white px-2.5 py-1.5 text-xs font-medium text-stripe-muted hover:border-stripe-accent/40 hover:text-stripe-ink dark:border-night-border dark:bg-night-elevated dark:text-slate-300 dark:hover:border-sky-400/40 dark:hover:text-white transition">
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+          <span class="hidden sm:inline">API 文件</span>
+          <span class="sm:hidden">Docs</span>
+        </a>
+
+        <button id="themeToggleBtn" type="button" aria-label="切換白天與深夜模式"
+                class="inline-flex items-center gap-1.5 rounded-lg border border-stripe-border bg-white px-2.5 py-1.5 text-xs font-medium text-stripe-ink hover:border-stripe-accent/50 hover:bg-stripe-bg dark:border-night-border dark:bg-night-elevated dark:text-slate-200 dark:hover:border-teal-400/50 dark:hover:bg-slate-800 transition">
+          <!-- 太陽圖示（深夜模式時顯示，提示可切回白天） -->
+          <svg id="iconSun" class="hidden h-4 w-4 text-amber-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+          <!-- 月亮圖示（白天模式時顯示，提示可切換深夜） -->
+          <svg id="iconMoon" class="h-4 w-4 text-stripe-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <span id="themeToggleLabel" class="hidden sm:inline">深夜模式</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== 主體左右雙欄 ==================== -->
+  <main class="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-12 lg:px-8">
+
+    <!-- ==================== 左欄：文件管理（佔 4 欄） ==================== -->
+    <aside class="flex flex-col gap-5 lg:col-span-4">
+
+      <!-- 卡片 1：PDF 拖曳／點擊上傳區 -->
+      <section class="rounded-2xl border border-stripe-border bg-white p-5 shadow-sm dark:border-night-border dark:bg-night-card">
+        <div class="mb-3 flex items-center justify-between">
+          <h2 class="text-sm font-semibold tracking-tight text-stripe-ink dark:text-white">上傳金融／ESG 報告</h2>
+          <span class="rounded-md bg-stripe-bg px-2 py-0.5 text-[11px] font-medium text-stripe-muted dark:bg-night-elevated dark:text-slate-400">
+            上限 10 MB
+          </span>
+        </div>
+
+        <!-- 隱藏的原生檔案選取器，由拖曳區觸發 -->
+        <input id="pdfFileInput" type="file" accept=".pdf,application/pdf" class="hidden" />
+
+        <!-- 拖曳上傳區 -->
+        <div id="dropzone" role="button" tabindex="0" aria-label="點擊或拖曳 PDF 檔案至此處上傳"
+             class="group relative flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-stripe-border bg-stripe-bg/60 px-4 py-7 text-center transition hover:border-stripe-accent hover:bg-stripe-accent/[0.04] focus:outline-none focus:ring-2 focus:ring-stripe-accent/40 dark:border-slate-700 dark:bg-night-elevated/60 dark:hover:border-sky-400/70 dark:hover:bg-sky-400/[0.05]">
+          <div class="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-white text-stripe-accent shadow-sm ring-1 ring-stripe-border group-hover:scale-105 dark:bg-night-card dark:text-sky-400 dark:ring-night-border transition">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </div>
+          <p class="text-sm font-semibold text-stripe-ink dark:text-slate-100">
+            拖曳 PDF 檔案到此處
+          </p>
+          <p class="mt-1 text-xs text-stripe-muted dark:text-slate-400">
+            或 <span class="font-semibold text-stripe-accent underline-offset-2 group-hover:underline dark:text-sky-400">點擊瀏覽檔案</span>（僅支援 .pdf）
+          </p>
+        </div>
+
+        <!-- 上傳中 Loading 狀態條 -->
+        <div id="uploadLoadingBox" class="mt-4 hidden rounded-xl border border-stripe-accent/25 bg-stripe-accent/[0.05] p-3.5 dark:border-sky-400/25 dark:bg-sky-400/[0.08]">
+          <div class="flex items-center gap-2.5">
+            <svg class="h-4 w-4 shrink-0 animate-spin text-stripe-accent dark:text-sky-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
+              <path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
+            </svg>
+            <p id="uploadLoadingText" class="text-xs font-medium text-stripe-ink dark:text-sky-100">
+              正在解析 PDF 並建立混合檢索索引，請稍候…
+            </p>
+          </div>
+          <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-stripe-accent/15 dark:bg-sky-400/20">
+            <div class="animate-indeterminate h-full w-2/5 rounded-full bg-gradient-to-r from-stripe-accent to-stripe-blue dark:from-sky-400 dark:to-teal-300"></div>
+          </div>
+          <p class="mt-2 text-[11px] text-stripe-muted dark:text-slate-400">
+            若檔案頁數較多，系統會自動分批呼叫向量模型並啟動限流保護，可能需要數十秒。
+          </p>
+        </div>
+
+        <!-- 上傳錯誤提示框 -->
+        <div id="uploadErrorBox" class="mt-4 hidden rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
+          <div class="flex items-start gap-2">
+            <svg class="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            <span id="uploadErrorText"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 2：索引狀態卡片 -->
+      <section class="rounded-2xl border border-stripe-border bg-white p-5 shadow-sm dark:border-night-border dark:bg-night-card">
+        <div class="mb-3 flex items-center justify-between">
+          <h2 class="text-sm font-semibold tracking-tight text-stripe-ink dark:text-white">目前文件狀態</h2>
+          <span id="docStatusPill" class="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            <span id="docStatusDot" class="h-1.5 w-1.5 rounded-full bg-slate-400"></span>
+            <span id="docStatusPillText">待上傳</span>
+          </span>
+        </div>
+
+        <!-- 未上傳時的空狀態 -->
+        <div id="docEmptyState" class="rounded-xl bg-stripe-bg p-3.5 text-xs leading-relaxed text-stripe-muted dark:bg-night-elevated dark:text-slate-400">
+          尚未建立索引。請先於上方上傳一份 PDF 財報或永續報告書，系統會自動切塊並保留 1-based 頁碼。
+        </div>
+
+        <!-- 上傳成功後的指標格 -->
+        <div id="docReadyState" class="hidden space-y-3">
+          <div class="rounded-xl border border-stripe-border/80 bg-stripe-bg/70 px-3.5 py-2.5 dark:border-night-border dark:bg-night-elevated">
+            <p class="text-[11px] font-medium text-stripe-muted dark:text-slate-400">來源檔案</p>
+            <p id="statFilename" class="mt-0.5 truncate text-sm font-semibold text-stripe-ink dark:text-white" title=""></p>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="rounded-xl border border-stripe-border/80 bg-stripe-bg/70 px-3.5 py-2.5 dark:border-night-border dark:bg-night-elevated">
+              <p class="text-[11px] font-medium text-stripe-muted dark:text-slate-400">有效文字頁數</p>
+              <p class="mt-0.5 text-lg font-bold tabular-nums text-stripe-ink dark:text-teal-300">
+                <span id="statPages">0</span>
+                <span class="ml-0.5 text-xs font-normal text-stripe-muted dark:text-slate-400">頁</span>
+              </p>
+            </div>
+            <div class="rounded-xl border border-stripe-border/80 bg-stripe-bg/70 px-3.5 py-2.5 dark:border-night-border dark:bg-night-elevated">
+              <p class="text-[11px] font-medium text-stripe-muted dark:text-slate-400">檢索切塊數量</p>
+              <p class="mt-0.5 text-lg font-bold tabular-nums text-stripe-ink dark:text-sky-300">
+                <span id="statChunks">0</span>
+                <span class="ml-0.5 text-xs font-normal text-stripe-muted dark:text-slate-400">塊</span>
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 卡片 3：建議提問晶片 -->
+      <section class="rounded-2xl border border-stripe-border bg-white p-5 shadow-sm dark:border-night-border dark:bg-night-card">
+        <div class="mb-3 flex items-center justify-between">
+          <h2 class="text-sm font-semibold tracking-tight text-stripe-ink dark:text-white">建議提問</h2>
+          <span class="text-[11px] text-stripe-muted dark:text-slate-400">點擊一鍵提問</span>
+        </div>
+        <div id="suggestionList" class="flex flex-col gap-2">
+          <!-- 建議提問按鈕會由 JavaScript 安全產生，方便統一維護 -->
+        </div>
+      </section>
+
+    </aside>
+
+    <!-- ==================== 右欄：智慧問答與引用（佔 8 欄） ==================== -->
+    <section class="flex min-h-[560px] flex-col overflow-hidden rounded-2xl border border-stripe-border bg-white shadow-sm dark:border-night-border dark:bg-night-card lg:col-span-8 lg:h-[calc(100vh-7.5rem)]">
+
+      <!-- 對話區頂部控制列 -->
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-stripe-border px-5 py-3.5 dark:border-night-border">
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-semibold text-stripe-ink dark:text-white">防幻覺文件問答</h2>
+          <span class="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+            BM25 + 向量 RRF
+          </span>
+        </div>
+
+        <div class="flex items-center gap-2.5">
+          <label for="topKSelect" class="flex items-center gap-1.5 text-xs text-stripe-muted dark:text-slate-400">
+            <span>檢索切塊數</span>
+            <select id="topKSelect"
+                    class="rounded-lg border border-stripe-border bg-stripe-bg px-2 py-1 text-xs font-semibold text-stripe-ink focus:border-stripe-accent focus:outline-none dark:border-night-border dark:bg-night-elevated dark:text-slate-100">
+              <option value="3">3 塊</option>
+              <option value="5" selected>5 塊（預設）</option>
+              <option value="8">8 塊</option>
+              <option value="10">10 塊</option>
+            </select>
+          </label>
+
+          <button id="clearChatBtn" type="button"
+                  class="rounded-lg border border-stripe-border px-2.5 py-1 text-xs font-medium text-stripe-muted hover:bg-stripe-bg hover:text-stripe-ink dark:border-night-border dark:text-slate-400 dark:hover:bg-night-elevated dark:hover:text-white transition">
+            清空對話
+          </button>
+        </div>
+      </div>
+
+      <!-- 對話訊息捲動區 -->
+      <div id="chatFeed" class="fin-scroll flex-1 space-y-4 overflow-y-auto px-5 py-5">
+        <!-- 初始歡迎引導卡片 -->
+        <div id="welcomeCard" class="rounded-2xl border border-stripe-border/80 bg-stripe-bg/70 p-5 dark:border-night-border dark:bg-night-elevated/70">
+          <div class="flex items-start gap-3">
+            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-stripe-accent/10 text-stripe-accent dark:bg-sky-400/15 dark:text-sky-300">
+              <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="16" x2="12" y2="12"></line>
+                <line x1="12" y1="8" x2="12.01" y2="8"></line>
+              </svg>
+            </div>
+            <div class="space-y-2 text-sm">
+              <h3 class="font-semibold text-stripe-ink dark:text-white">歡迎使用 FinRAG 金融／ESG 防幻覺問答系統</h3>
+              <p class="text-xs leading-relaxed text-stripe-muted dark:text-slate-300">
+                本系統採「關鍵字 BM25 + 語意向量」混合檢索，所有回答皆強制經過 Structured Outputs 與原文頁碼雙重查核：
+              </p>
+              <ul class="space-y-1 text-xs text-stripe-muted dark:text-slate-400">
+                <li>• <strong class="font-semibold text-stripe-ink dark:text-slate-200">步驟 1：</strong>於左側拖曳或選擇一份 PDF 文件（10 MB 以內）建立索引。</li>
+                <li>• <strong class="font-semibold text-stripe-ink dark:text-slate-200">步驟 2：</strong>輸入問題或點選左側「建議提問」，即可獲得附帶頁碼與原文摘錄的精準答案。</li>
+                <li>• <strong class="font-semibold text-stripe-ink dark:text-slate-200">防幻覺保護：</strong>若文件中無相關資訊，系統會明確拒答並顯示安全提示框，絕不自行編造。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部提問輸入列 -->
+      <form id="askForm" class="border-t border-stripe-border bg-stripe-bg/50 px-4 py-3.5 dark:border-night-border dark:bg-night-elevated/50 sm:px-5">
+        <div class="flex items-end gap-2.5">
+          <div class="relative flex-1">
+            <textarea id="questionInput" rows="2" maxlength="1000"
+                      placeholder="請輸入關於已上傳 PDF 文件的問題…（Enter 送出，Shift + Enter 換行）"
+                      class="w-full resize-none rounded-xl border border-stripe-border bg-white px-3.5 py-2.5 text-sm text-stripe-ink placeholder-slate-400 shadow-sm focus:border-stripe-accent focus:outline-none focus:ring-2 focus:ring-stripe-accent/20 dark:border-night-border dark:bg-night-card dark:text-slate-100 dark:placeholder-slate-500 dark:focus:border-sky-400 dark:focus:ring-sky-400/20"></textarea>
+          </div>
+          <button id="sendBtn" type="submit"
+                  class="inline-flex h-[46px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-stripe-accent px-4 text-sm font-semibold text-white shadow-sm hover:bg-stripe-accentHover focus:outline-none focus:ring-2 focus:ring-stripe-accent/40 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-stripe-accent dark:hover:bg-indigo-500 transition">
+            <span>送出提問</span>
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </div>
+        <div class="mt-1.5 flex items-center justify-between text-[11px] text-stripe-muted dark:text-slate-400">
+          <span>回答僅依據已上傳文件原文，系統會自動核對每一筆引用頁碼。</span>
+          <span class="tabular-nums"><span id="charCount">0</span> / 1000</span>
+        </div>
+      </form>
+
+    </section>
+  </main>
+
+  <script>
+    /**
+     * FinRAG 前端互動邏輯（原生 JavaScript，無框架相依）
+     * - 主題切換：透過 html.dark 切換日夜模式，並寫入 localStorage("finrag-theme")
+     * - 檔案上傳：驗證副檔名與 10MB 上限後呼叫 POST /upload
+     * - 防幻覺問答：呼叫 POST /ask，依 is_abstained 渲染「引用卡片」或「琥珀色安全拒答框」
+     * - 資安原則：所有動態文字均以 textContent 插入，禁止將外部資料拼進 innerHTML
+     */
+    (function () {
+      "use strict";
+
+      const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 與後端 src/main.py 同步的 10MB 限制
+      const THEME_STORAGE_KEY = "finrag-theme";
+
+      // 預設建議提問（含 3 題金融 / ESG 常見問題與 1 題文件外拒答測試題）
+      const SUGGESTED_QUESTIONS = [
+        {
+          label: "溫室氣體排放量",
+          question: "這份報告中揭露的溫室氣體（範疇一、範疇二）排放量數據為何？",
+          isTestAbstain: false,
+        },
+        {
+          label: "淨零與再生能源目標",
+          question: "公司的淨零排放或再生能源使用目標與時程規劃是什麼？",
+          isTestAbstain: false,
+        },
+        {
+          label: "公司治理與董事會",
+          question: "報告中關於董事會組成或獨立董事比例有哪些重點數據？",
+          isTestAbstain: false,
+        },
+        {
+          label: "測試防幻覺拒答",
+          question: "明天台北的天氣如何？",
+          isTestAbstain: true,
+        },
+      ];
+
+      // 狀態集中管理：避免上傳中與提問中重複觸發請求
+      const state = {
+        hasDocument: false,
+        isUploading: false,
+        isAsking: false,
+      };
+
+      // 取得常用 DOM 參考
+      const dom = {
+        themeToggleBtn: document.getElementById("themeToggleBtn"),
+        themeToggleLabel: document.getElementById("themeToggleLabel"),
+        iconSun: document.getElementById("iconSun"),
+        iconMoon: document.getElementById("iconMoon"),
+        headerStatusDot: document.getElementById("headerStatusDot"),
+        headerStatusText: document.getElementById("headerStatusText"),
+        dropzone: document.getElementById("dropzone"),
+        pdfFileInput: document.getElementById("pdfFileInput"),
+        uploadLoadingBox: document.getElementById("uploadLoadingBox"),
+        uploadLoadingText: document.getElementById("uploadLoadingText"),
+        uploadErrorBox: document.getElementById("uploadErrorBox"),
+        uploadErrorText: document.getElementById("uploadErrorText"),
+        docStatusPill: document.getElementById("docStatusPill"),
+        docStatusDot: document.getElementById("docStatusDot"),
+        docStatusPillText: document.getElementById("docStatusPillText"),
+        docEmptyState: document.getElementById("docEmptyState"),
+        docReadyState: document.getElementById("docReadyState"),
+        statFilename: document.getElementById("statFilename"),
+        statPages: document.getElementById("statPages"),
+        statChunks: document.getElementById("statChunks"),
+        suggestionList: document.getElementById("suggestionList"),
+        chatFeed: document.getElementById("chatFeed"),
+        welcomeCard: document.getElementById("welcomeCard"),
+        topKSelect: document.getElementById("topKSelect"),
+        clearChatBtn: document.getElementById("clearChatBtn"),
+        askForm: document.getElementById("askForm"),
+        questionInput: document.getElementById("questionInput"),
+        sendBtn: document.getElementById("sendBtn"),
+        charCount: document.getElementById("charCount"),
+      };
+
+      /* ==================== 1. 日夜模式切換 ==================== */
+
+      /**
+       * 依目前是否為深夜模式同步切換按鈕圖示與文字。
+       */
+      function syncThemeButton() {
+        const isDark = document.documentElement.classList.contains("dark");
+        dom.iconSun.classList.toggle("hidden", !isDark);
+        dom.iconMoon.classList.toggle("hidden", isDark);
+        dom.themeToggleLabel.textContent = isDark ? "白天模式" : "深夜模式";
+      }
+
+      /**
+       * 切換白天／深夜模式並將使用者偏好存入 localStorage。
+       */
+      function toggleTheme() {
+        const isDark = document.documentElement.classList.toggle("dark");
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, isDark ? "dark" : "light");
+        } catch (e) {
+          // 忽略無痕模式或停用儲存空間的錯誤
+        }
+        syncThemeButton();
+      }
+
+      dom.themeToggleBtn.addEventListener("click", toggleTheme);
+      syncThemeButton();
+
+      /* ==================== 2. 建議提問晶片 ==================== */
+
+      /**
+       * 動態建立左側「建議提問」晶片按鈕。
+       */
+      function renderSuggestions() {
+        dom.suggestionList.textContent = "";
+        SUGGESTED_QUESTIONS.forEach((item) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = item.isTestAbstain
+            ? "group flex items-start justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/70 px-3 py-2.5 text-left text-xs transition hover:border-amber-400 hover:bg-amber-50 dark:border-amber-500/30 dark:bg-amber-950/25 dark:hover:border-amber-400/60"
+            : "group flex items-start justify-between gap-2 rounded-xl border border-stripe-border bg-stripe-bg/60 px-3 py-2.5 text-left text-xs transition hover:border-stripe-accent/60 hover:bg-stripe-accent/[0.05] dark:border-night-border dark:bg-night-elevated/70 dark:hover:border-sky-400/50 dark:hover:bg-sky-400/[0.06]";
+
+          const textWrap = document.createElement("div");
+          textWrap.className = "space-y-0.5";
+
+          const tag = document.createElement("span");
+          tag.className = item.isTestAbstain
+            ? "inline-block text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+            : "inline-block text-[10px] font-semibold text-stripe-accent dark:text-sky-300";
+          tag.textContent = item.label;
+
+          const qText = document.createElement("p");
+          qText.className = "leading-snug text-stripe-ink dark:text-slate-200";
+          qText.textContent = item.question;
+
+          textWrap.appendChild(tag);
+          textWrap.appendChild(qText);
+          btn.appendChild(textWrap);
+
+          btn.addEventListener("click", () => {
+            dom.questionInput.value = item.question;
+            updateCharCount();
+            if (state.hasDocument && !state.isAsking && !state.isUploading) {
+              submitQuestion(item.question);
+            } else if (!state.hasDocument) {
+              appendSystemNotice("請先於左側上傳一份 PDF 文件，再送出此提問。");
+              dom.questionInput.focus();
+            }
+          });
+
+          dom.suggestionList.appendChild(btn);
+        });
+      }
+
+      renderSuggestions();
+
+      /* ==================== 3. PDF 拖曳與上傳 ==================== */
+
+      /**
+       * 顯示或隱藏上傳錯誤訊息。
+       * @param {string} message 錯誤訊息，傳入空字串時隱藏錯誤框。
+       */
+      function setUploadError(message) {
+        if (!message) {
+          dom.uploadErrorBox.classList.add("hidden");
+          dom.uploadErrorText.textContent = "";
+          return;
+        }
+        dom.uploadErrorText.textContent = message;
+        dom.uploadErrorBox.classList.remove("hidden");
+      }
+
+      /**
+       * 切換上傳中 Loading 介面狀態。
+       * @param {boolean} loading 是否正在上傳與建立索引。
+       * @param {string} [filename] 正在處理的檔名。
+       */
+      function setUploadingState(loading, filename) {
+        state.isUploading = loading;
+        dom.uploadLoadingBox.classList.toggle("hidden", !loading);
+        dom.dropzone.classList.toggle("pointer-events-none", loading);
+        dom.dropzone.classList.toggle("opacity-60", loading);
+        dom.sendBtn.disabled = loading || state.isAsking;
+
+        if (loading) {
+          dom.uploadLoadingText.textContent = filename
+            ? `正在解析「${filename}」並建立混合檢索索引，請稍候…`
+            : "正在解析 PDF 並建立混合檢索索引，請稍候…";
+        }
+      }
+
+      /**
+       * 更新左側文件狀態卡片與頂部導覽列狀態膠囊。
+       * @param {{filename: string, num_pages_with_text: number, num_chunks: number}} data 後端回傳的 UploadResponse。
+       */
+      function setDocumentReady(data) {
+        state.hasDocument = true;
+        dom.docEmptyState.classList.add("hidden");
+        dom.docReadyState.classList.remove("hidden");
+
+        dom.statFilename.textContent = data.filename;
+        dom.statFilename.title = data.filename;
+        dom.statPages.textContent = String(data.num_pages_with_text);
+        dom.statChunks.textContent = String(data.num_chunks);
+
+        // 更新狀態徽章為綠色就緒
+        dom.docStatusPill.className = "inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300";
+        dom.docStatusDot.className = "h-1.5 w-1.5 rounded-full bg-emerald-500";
+        dom.docStatusPillText.textContent = "索引就緒";
+
+        dom.headerStatusDot.className = "h-2 w-2 rounded-full bg-emerald-500";
+        dom.headerStatusText.textContent = `已載入：${data.filename}`;
+      }
+
+      /**
+       * 驗證並上傳使用者選擇或拖曳的 PDF 檔案。
+       * @param {File} file 使用者選取的檔案物件。
+       */
+      async function handleFileUpload(file) {
+        if (!file || state.isUploading) return;
+        setUploadError("");
+
+        // 前端第一層防呆：副檔名與 10MB 大小檢查（後端仍有完整驗證）
+        if (!file.name.toLowerCase().endsWith(".pdf")) {
+          setUploadError("只接受 .pdf 格式的檔案，請重新選擇。");
+          return;
+        }
+        if (file.size === 0) {
+          setUploadError("選擇的檔案內容為空，請檢查後重試。");
+          return;
+        }
+        if (file.size > MAX_UPLOAD_BYTES) {
+          const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+          setUploadError(`檔案大小為 ${sizeMB} MB，超過 10 MB 上限，請改用較小的 PDF。`);
+          return;
+        }
+
+        setUploadingState(true, file.name);
+        try {
+          const formData = new FormData();
+          formData.append("file", file);
+
+          const res = await fetch("/upload", { method: "POST", body: formData });
+          const payload = await res.json().catch(() => ({}));
+
+          if (!res.ok) {
+            throw new Error(payload.detail || `上傳失敗（HTTP ${res.status}）`);
+          }
+
+          setDocumentReady(payload);
+          appendSystemNotice(
+            `已成功載入「${payload.filename}」（共 ${payload.num_pages_with_text} 頁有效文字、${payload.num_chunks} 個切塊），現在可以開始提問。`
+          );
+        } catch (err) {
+          setUploadError(err.message || "上傳過程發生網路錯誤，請確認伺服器狀態後重試。");
+        } finally {
+          setUploadingState(false);
+          // 重設 input 讓使用者可以重新上傳同名檔案
+          dom.pdfFileInput.value = "";
+        }
+      }
+
+      // 綁定點擊選檔與鍵盤無障礙觸發
+      dom.dropzone.addEventListener("click", () => dom.pdfFileInput.click());
+      dom.dropzone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          dom.pdfFileInput.click();
+        }
+      });
+      dom.pdfFileInput.addEventListener("change", (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleFileUpload(e.target.files[0]);
+        }
+      });
+
+      // 綁定拖曳檔案視覺回饋與放置事件
+      ["dragenter", "dragover"].forEach((evt) => {
+        dom.dropzone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dom.dropzone.classList.add("border-stripe-accent", "bg-stripe-accent/[0.06]", "dark:border-sky-400");
+        });
+      });
+      ["dragleave", "drop"].forEach((evt) => {
+        dom.dropzone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          dom.dropzone.classList.remove("border-stripe-accent", "bg-stripe-accent/[0.06]", "dark:border-sky-400");
+        });
+      });
+      dom.dropzone.addEventListener("drop", (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files[0]) {
+          handleFileUpload(files[0]);
+        }
+      });
+
+      /* ==================== 4. 對話訊息渲染（全面防 XSS） ==================== */
+
+      /**
+       * 平滑捲動對話區至最底部。
+       */
+      function scrollChatToBottom() {
+        dom.chatFeed.scrollTo({ top: dom.chatFeed.scrollHeight, behavior: "smooth" });
+      }
+
+      /**
+       * 插入系統通知條（例如上傳完成提示）。
+       * @param {string} text 通知文字。
+       */
+      function appendSystemNotice(text) {
+        const row = document.createElement("div");
+        row.className = "flex justify-center";
+
+        const pill = document.createElement("div");
+        pill.className = "inline-flex items-center gap-1.5 rounded-full border border-stripe-border bg-stripe-bg px-3.5 py-1.5 text-xs text-stripe-muted dark:border-night-border dark:bg-night-elevated dark:text-slate-300";
+        pill.textContent = text;
+
+        row.appendChild(pill);
+        dom.chatFeed.appendChild(row);
+        scrollChatToBottom();
+      }
+
+      /**
+       * 插入使用者提問氣泡（靠右對齊）。
+       * @param {string} question 使用者輸入的問題。
+       */
+      function appendUserMessage(question) {
+        const row = document.createElement("div");
+        row.className = "flex justify-end";
+
+        const bubble = document.createElement("div");
+        bubble.className = "max-w-[85%] rounded-2xl rounded-br-md bg-stripe-accent px-4 py-2.5 text-sm leading-relaxed text-white shadow-sm whitespace-pre-wrap break-words";
+        bubble.textContent = question;
+
+        row.appendChild(bubble);
+        dom.chatFeed.appendChild(row);
+        scrollChatToBottom();
+      }
+
+      /**
+       * 插入「思考中」Loading 動畫卡片並回傳該節點，待回應抵達後移除。
+       * @returns {HTMLElement} Loading 訊息列節點。
+       */
+      function appendThinkingIndicator() {
+        const row = document.createElement("div");
+        row.className = "flex justify-start";
+
+        const card = document.createElement("div");
+        card.className = "flex items-center gap-3 rounded-2xl rounded-bl-md border border-stripe-border bg-stripe-bg/80 px-4 py-3 text-xs text-stripe-muted dark:border-night-border dark:bg-night-elevated dark:text-slate-300";
+
+        // 旋轉指示器
+        const spinnerWrap = document.createElement("span");
+        spinnerWrap.className = "h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-stripe-accent/25 border-t-stripe-accent dark:border-sky-400/25 dark:border-t-sky-400";
+
+        const label = document.createElement("span");
+        label.className = "font-medium";
+        label.textContent = "正在進行混合檢索並核對原文頁碼";
+
+        // 三點脈動動畫
+        const dots = document.createElement("span");
+        dots.className = "inline-flex items-center gap-1";
+        ["dot-pulse-1", "dot-pulse-2", "dot-pulse-3"].forEach((cls) => {
+          const dot = document.createElement("span");
+          dot.className = `h-1.5 w-1.5 rounded-full bg-stripe-accent dark:bg-sky-400 ${cls}`;
+          dots.appendChild(dot);
+        });
+
+        card.appendChild(spinnerWrap);
+        card.appendChild(label);
+        card.appendChild(dots);
+        row.appendChild(card);
+        dom.chatFeed.appendChild(row);
+        scrollChatToBottom();
+        return row;
+      }
+
+      /**
+       * 渲染 AI 回答：
+       * - is_abstained === true：顯示琥珀色「防幻覺安全提示框」
+       * - is_abstained === false：顯示答案與可折疊「來源頁碼引用卡片」
+       * @param {{answer: string, is_abstained: boolean, citations: Array<{page: number, excerpt: string}>}} data
+       */
+      function appendAssistantResponse(data) {
+        const row = document.createElement("div");
+        row.className = "flex justify-start";
+
+        // 情況 A：觸發防幻覺拒答 → 琥珀色安全提示框
+        if (data.is_abstained) {
+          const card = document.createElement("div");
+          card.className = "w-full max-w-[92%] rounded-2xl rounded-bl-md border border-amber-300 bg-amber-50 p-4 shadow-sm dark:border-amber-500/40 dark:bg-amber-950/35";
+
+          const header = document.createElement("div");
+          header.className = "mb-2 flex items-center gap-2";
+
+          const badge = document.createElement("span");
+          badge.className = "inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-500/20 dark:text-amber-300";
+          badge.textContent = "防幻覺安全提示・已主動拒答";
+          header.appendChild(badge);
+
+          const msg = document.createElement("p");
+          msg.className = "text-sm font-semibold text-amber-950 dark:text-amber-100";
+          msg.textContent = data.answer || "文件中查無相關資訊";
+
+          const note = document.createElement("p");
+          note.className = "mt-1.5 text-xs leading-relaxed text-amber-800/90 dark:text-amber-200/80";
+          note.textContent = "系統未在已上傳的 PDF 文件中找到足夠的原文依據，為避免產生幻覺與錯誤數據，已依安全規則拒絕推測回答。";
+
+          card.appendChild(header);
+          card.appendChild(msg);
+          card.appendChild(note);
+          row.appendChild(card);
+          dom.chatFeed.appendChild(row);
+          scrollChatToBottom();
+          return;
+        }
+
+        // 情況 B：正常回答 → 答案本文 + 來源頁碼與原文摘錄卡片
+        const card = document.createElement("div");
+        card.className = "w-full max-w-[92%] rounded-2xl rounded-bl-md border border-stripe-border bg-white p-4 shadow-sm dark:border-night-border dark:bg-night-elevated";
+
+        const header = document.createElement("div");
+        header.className = "mb-2.5 flex items-center justify-between gap-2";
+
+        const title = document.createElement("span");
+        title.className = "text-xs font-semibold text-stripe-ink dark:text-white";
+        title.textContent = "FinRAG 分析回答";
+
+        const verified = document.createElement("span");
+        verified.className = "inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300";
+        verified.textContent = "已驗證原文引用";
+
+        header.appendChild(title);
+        header.appendChild(verified);
+        card.appendChild(header);
+
+        const answerEl = document.createElement("p");
+        answerEl.className = "text-sm leading-relaxed text-stripe-ink dark:text-slate-100 whitespace-pre-wrap break-words";
+        answerEl.textContent = data.answer;
+        card.appendChild(answerEl);
+
+        // 引用頁碼與原文摘錄區塊（預設展開，可折疊）
+        const citations = Array.isArray(data.citations) ? data.citations : [];
+        if (citations.length > 0) {
+          const details = document.createElement("details");
+          details.open = true;
+          details.className = "mt-3.5 rounded-xl border border-stripe-border/90 bg-stripe-bg/70 p-3 dark:border-night-border dark:bg-night-card/80";
+
+          const summary = document.createElement("summary");
+          summary.className = "cursor-pointer select-none text-xs font-semibold text-stripe-muted hover:text-stripe-ink dark:text-sky-300 dark:hover:text-sky-200";
+          summary.textContent = `來源頁碼與原文摘錄（共 ${citations.length} 筆引用）`;
+          details.appendChild(summary);
+
+          const list = document.createElement("div");
+          list.className = "mt-2.5 space-y-2.5";
+
+          citations.forEach((cit) => {
+            const citCard = document.createElement("div");
+            citCard.className = "rounded-lg border border-stripe-border/80 bg-white p-2.5 dark:border-slate-700/80 dark:bg-night-elevated";
+
+            const pagePill = document.createElement("span");
+            pagePill.className = "inline-block rounded-md bg-stripe-accent/10 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-stripe-accent dark:bg-teal-400/15 dark:text-teal-300";
+            pagePill.textContent = `第 ${cit.page} 頁`;
+
+            const quote = document.createElement("blockquote");
+            quote.className = "mt-1.5 border-l-2 border-stripe-accent/60 pl-2.5 text-xs leading-relaxed text-stripe-muted dark:border-sky-400/60 dark:text-slate-300 whitespace-pre-wrap break-words";
+            quote.textContent = cit.excerpt;
+
+            citCard.appendChild(pagePill);
+            citCard.appendChild(quote);
+            list.appendChild(citCard);
+          });
+
+          details.appendChild(list);
+          card.appendChild(details);
+        }
+
+        row.appendChild(card);
+        dom.chatFeed.appendChild(row);
+        scrollChatToBottom();
+      }
+
+      /**
+       * 插入 API 或網路錯誤訊息卡片。
+       * @param {string} message 錯誤說明。
+       */
+      function appendErrorMessage(message) {
+        const row = document.createElement("div");
+        row.className = "flex justify-start";
+
+        const card = document.createElement("div");
+        card.className = "max-w-[90%] rounded-2xl rounded-bl-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs leading-relaxed text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200";
+        card.textContent = message;
+
+        row.appendChild(card);
+        dom.chatFeed.appendChild(row);
+        scrollChatToBottom();
+      }
+
+      /* ==================== 5. 提問送出與表單控制 ==================== */
+
+      function updateCharCount() {
+        dom.charCount.textContent = String(dom.questionInput.value.length);
+      }
+
+      /**
+       * 呼叫後端 POST /ask 進行檢索與防幻覺問答。
+       * @param {string} rawQuestion 原始問題文字。
+       */
+      async function submitQuestion(rawQuestion) {
+        const question = (rawQuestion || "").trim();
+        if (!question || state.isAsking || state.isUploading) return;
+
+        // 首次提問後保留歡迎卡片以外的對話清晰呈現，並清空輸入框
+        appendUserMessage(question);
+        dom.questionInput.value = "";
+        updateCharCount();
+
+        state.isAsking = true;
+        dom.sendBtn.disabled = true;
+        dom.questionInput.disabled = true;
+        const thinkingNode = appendThinkingIndicator();
+
+        try {
+          const topK = Number(dom.topKSelect.value) || 5;
+          const res = await fetch("/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question: question, top_k: topK }),
+          });
+          const payload = await res.json().catch(() => ({}));
+
+          if (!res.ok) {
+            throw new Error(payload.detail || `提問失敗（HTTP ${res.status}）`);
+          }
+
+          thinkingNode.remove();
+          appendAssistantResponse(payload);
+        } catch (err) {
+          thinkingNode.remove();
+          appendErrorMessage(err.message || "無法連線至後端服務，請稍後再試。");
+        } finally {
+          state.isAsking = false;
+          dom.sendBtn.disabled = state.isUploading;
+          dom.questionInput.disabled = false;
+          dom.questionInput.focus();
+        }
+      }
+
+      dom.askForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        submitQuestion(dom.questionInput.value);
+      });
+
+      // 支援 Enter 直接送出、Shift + Enter 換行，並排除中文輸入法組字中（isComposing）的 Enter
+      dom.questionInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          submitQuestion(dom.questionInput.value);
+        }
+      });
+
+      dom.questionInput.addEventListener("input", updateCharCount);
+
+      // 清空對話區（保留初始歡迎卡片）
+      dom.clearChatBtn.addEventListener("click", () => {
+        Array.from(dom.chatFeed.children).forEach((child) => {
+          if (child !== dom.welcomeCard) {
+            child.remove();
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

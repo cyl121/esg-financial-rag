@@ -87,14 +87,14 @@
 
 ## 6. 執行紀錄與卡關回報 (由 Antigravity 填寫)
 
-- **完成進度**：Step 1 ~ Step 6 已全部完成，`src/retriever.py` 已優化 429 限流長退避（15 秒 / 30 秒）與批次間 1 秒間隔；`tests/test_pipeline.py` 10 項離線測試全數通過（未讀取 `.env` 或呼叫真實 API）。
+- **完成進度**：Step 1 ~ Step 7 已全部完成（含 `static/index.html` 現代 FinTech 日夜雙模式介面與 `src/main.py` `GET /` 路由）；已通過離線路由檢查（`GET /` 與 `GET /docs`）與 `tests/test_pipeline.py` 10 項離線測試（未讀取 `.env` 或呼叫真實 API）。
 - **遇到的問題 / 需人類確認的事項**：
   - （Step 3 回報時發現）第 3 節有兩個重複的 Step 4（`gemini-3.5-flash-lite` 與 `gemini-3.8-flash`）。
     - ✅ 已解決（2026-12-07）：依使用者指示保留 `gemini-3.8-flash` 版本，已刪除重複段落。
   - （Step 4 回報時發現）第 3 節缺少 Step 5（`src/main.py`）。
     - ✅ 已解決（2026-12-07）：依使用者指示補回 Step 5（FastAPI 後端服務）。
 
-- [ ] **Step 7：現代 FinTech 前端介面（`static/index.html` 與 `src/main.py`）**
+- [x] **Step 7：現代 FinTech 前端介面（`static/index.html` 與 `src/main.py`）**
   - **視覺風格**：臨摹 Stripe / 現代 FinTech 風格，使用 Tailwind CSS CDN 與原生 JavaScript（不引入 Node.js 建置流程）。
   - **日夜雙模式（Light / Dark Mode）**：
     - 右上角提供切換按鈕，並以 `localStorage` 記住使用者偏好。

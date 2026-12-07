@@ -1,6 +1,7 @@
 """fin-rag-api 的 FastAPI 進入點（系統的「服務櫃台」）。
 
 這支程式負責接收外部的 HTTP 請求，並把工作分派給各模組：
+GET / 提供現代 FinTech 前端操作介面（static/index.html），
 /upload 交給 ingestion（解析 PDF）與 retriever（建立索引），
 /ask 交給 retriever（找相關段落）與 generator（產生防幻覺回答）。
 同時把各模組的錯誤轉成清楚的 HTTP 狀態碼，不讓內部錯誤細節外洩給使用者。
@@ -9,6 +10,7 @@
 """
 
 import logging
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -18,7 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from src.generator import GeminiGenerator, GeneratorError  # noqa: E402
@@ -32,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 上傳檔案大小上限：10MB
 READ_BLOCK_BYTES = 1024 * 1024  # 每次只讀 1MB，邊讀邊檢查大小，超過上限就立刻停止
+# 前端單頁介面路徑：以本檔案位置往上一層找 static/index.html，確保從任何資料夾啟動都能找到
+INDEX_HTML_PATH = Path(__file__).resolve().parent.parent / "static" / "index.html"
 
 app = FastAPI(
     title="fin-rag-api",
@@ -97,6 +101,19 @@ def _read_upload_limited(file: UploadFile) -> bytes:
         logger.warning("讀取上傳檔案失敗：%s", type(exc).__name__)
         raise HTTPException(status_code=400, detail="無法讀取上傳的檔案") from None
     return bytes(buffer)
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    """回傳現代 FinTech 前端介面（static/index.html）。
+
+    回傳：static/index.html 的檔案回應（保留 /docs 供開發者測試 API）。
+    例外：若前端檔案遺失則回傳 HTTP 404，不暴露伺服器內部路徑。
+    """
+    # 防呆：檔案不存在時回傳友善 404，避免直接噴出系統路徑
+    if not INDEX_HTML_PATH.is_file():
+        raise HTTPException(status_code=404, detail="找不到前端介面檔案")
+    return FileResponse(INDEX_HTML_PATH, media_type="text/html; charset=utf-8")
 
 
 @app.post("/upload", response_model=UploadResponse)
