@@ -30,11 +30,13 @@ from src.schemas import Chunk
 logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = "gemini-embedding-2"
-EMBEDDING_DIM = 768          # 官方建議值之一（768 / 1536 / 3072）
-EMBED_BATCH_SIZE = 50        # 每次 API 請求的切塊數
-EMBED_MAX_RETRIES = 3        # API 偶發失敗時最多重試幾次
-RRF_K = 60                   # RRF 公式的平滑常數，60 是論文與業界最常用的預設值
-MAX_TOP_K = 20               # 一次最多回傳幾個切塊（與 schemas.py 一致）
+EMBEDDING_DIM = 768                       # 官方建議值之一（768 / 1536 / 3072）
+EMBED_BATCH_SIZE = 50                     # 每次 API 請求的切塊數
+EMBED_BATCH_DELAY = 1.0                   # 批次之間的等待秒數，避免免費額度瞬間觸發限流
+EMBED_MAX_RETRIES = 3                     # API 偶發失敗時最多重試幾次
+EMBED_RATE_LIMIT_BACKOFFS = (15.0, 30.0)  # 遇到 429 限流時的重試等待秒數（第 1 次 15 秒、第 2 次 30 秒）
+RRF_K = 60                                # RRF 公式的平滑常數，60 是論文與業界最常用的預設值
+MAX_TOP_K = 20                            # 一次最多回傳幾個切塊（與 schemas.py 一致）
 
 # 英文單字 / 數字（含 1,234.5、12.3%、tCO2e 這類）
 _ASCII_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.,][0-9]+)*%?")
@@ -85,6 +87,23 @@ def _l2_normalize(matrix: np.ndarray) -> np.ndarray:
     # 防呆：全零向量長度為 0，若直接相除會出現除以零，所以改成除以 1
     norms[norms == 0] = 1.0
     return matrix / norms
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """判斷例外是否屬於 429 請求過多（Rate Limit / RESOURCE_EXHAUSTED）錯誤。
+
+    輸入：exc 為呼叫 API 時捕獲的例外物件。
+    回傳：True 表示遇到限流，應改用較長的退避時間等待後重試；False 表示一般錯誤。
+    """
+    # google-genai 的 ClientError 會把 HTTP 狀態碼放在 code，其他 HTTP 套件可能放在 status_code
+    if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+        return True
+    # Google API 限流時的標準錯誤狀態字樣為 RESOURCE_EXHAUSTED
+    if str(getattr(exc, "status", "") or "").upper() == "RESOURCE_EXHAUSTED":
+        return True
+    # 防呆保底：若例外來自底層包裝，透過文字檢查是否含 429 或 RESOURCE_EXHAUSTED（僅供內部判斷，不寫入 Log）
+    msg = str(exc).upper()
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg
 
 
 class GeminiEmbedder:
@@ -141,6 +160,9 @@ class GeminiEmbedder:
 
         # 分批送出：一次送太多會超過 API 單次請求上限
         for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            # 從第 2 批開始先短暫等待，將請求錯開，避免免費額度瞬間超限（單批查詢不會多等）
+            if start > 0 and EMBED_BATCH_DELAY > 0:
+                time.sleep(EMBED_BATCH_DELAY)
             batch = texts[start:start + EMBED_BATCH_SIZE]
             # 每段文字各自包成 Content，才會得到「每段一個」向量（而非聚合成一個）
             contents = [types.Content(parts=[types.Part.from_text(text=t)]) for t in batch]
@@ -170,15 +192,33 @@ class GeminiEmbedder:
                 raise  # 資料錯誤重試也沒用，直接往外拋
             except Exception as exc:
                 last_exc = exc
-                logger.warning(
-                    "Embedding 呼叫失敗（第 %d/%d 次）：%s",
-                    attempt, EMBED_MAX_RETRIES, type(exc).__name__,
-                )
+                is_rate_limit = _is_rate_limit_error(exc)
                 if attempt < EMBED_MAX_RETRIES:
-                    # 指數退避：依序等 1、2 秒再重試，給伺服器喘息時間，避免狂打 API
-                    time.sleep(2 ** (attempt - 1))
+                    if is_rate_limit:
+                        # 遇到 429 限流需要較長冷卻時間（依序等 15 秒、30 秒），讓配額視窗恢復
+                        backoff_idx = min(attempt - 1, len(EMBED_RATE_LIMIT_BACKOFFS) - 1)
+                        wait_seconds = EMBED_RATE_LIMIT_BACKOFFS[backoff_idx]
+                        logger.warning(
+                            "Embedding 遇到 429 限流（第 %d/%d 次），等待 %.0f 秒後重試：%s",
+                            attempt, EMBED_MAX_RETRIES, wait_seconds, type(exc).__name__,
+                        )
+                    else:
+                        # 一般暫時性錯誤維持短指數退避：依序等 1、2 秒再重試，給伺服器喘息時間
+                        wait_seconds = 2 ** (attempt - 1)
+                        logger.warning(
+                            "Embedding 呼叫失敗（第 %d/%d 次），等待 %.0f 秒後重試：%s",
+                            attempt, EMBED_MAX_RETRIES, wait_seconds, type(exc).__name__,
+                        )
+                    time.sleep(wait_seconds)
+                else:
+                    logger.warning(
+                        "Embedding 呼叫失敗（第 %d/%d 次）：%s",
+                        attempt, EMBED_MAX_RETRIES, type(exc).__name__,
+                    )
         logger.error("Embedding 重試後仍失敗：%s", type(last_exc).__name__)
-        raise RetrieverError("向量模型服務暫時無法使用，請稍後再試")
+        if last_exc is not None and _is_rate_limit_error(last_exc):
+            raise RetrieverError("向量模型觸發請求上限（429 限流），重試後仍失敗，請稍後再試") from None
+        raise RetrieverError("向量模型服務暫時無法使用，請稍後再試") from None
 
 
 class HybridRetriever:

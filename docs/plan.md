@@ -25,6 +25,7 @@
   - `src/generator.py`（Gemini 防幻覺回答生成）
   - `src/main.py`（FastAPI 進入點與路由）
   - `tests/test_pipeline.py`（端對端測試）
+  - `static/index.html`（現代 FinTech 前端介面
 - **允許修改的檔案**：
   - 僅限上述新增檔案。
 - **禁止動到的檔案 / 資料夾（紅線）**：
@@ -43,15 +44,15 @@
   - 具體做法：建立 `requirements.txt`；在 `src/schemas.py` 用 Pydantic 定義 `Chunk`（含 `text`, `page`, `source`）、`AskRequest`（`question`, `top_k`）與 `AskResponse`（`answer`, `is_abstained`, `citations` 列表含頁碼與原文摘錄）。
   - 涉及檔案：`requirements.txt`、`src/schemas.py`
 
-- [ ] **Step 2：PDF 解析與頁碼切塊（`src/ingestion.py`）**
+- [x] **Step 2：PDF 解析與頁碼切塊（`src/ingestion.py`）**
   - 具體做法：使用 `pypdf` 逐頁讀取 PDF，將每頁文字依固定字數（例如 500 字、重疊 100 字）切塊，並確保每個 `Chunk` 都精準保留來源檔名與頁碼（1-based）。需處理空白頁與檔案毀損例外。
   - 涉及檔案：`src/ingestion.py`
 
-- [ ] **Step 3：混合檢索核心（`src/retriever.py`）**
+- [x] **Step 3：混合檢索核心（`src/retriever.py`）**
   - 具體做法：實作 `HybridRetriever` 類別。同時建立 BM25 索引（以簡單中英文分詞處理）與向量索引（呼叫 Gemini Embedding API 並以 `numpy` 計算餘弦相似度）。查詢時以 RRF（Reciprocal Rank Fusion）合併兩者分數，回傳前 `top_k` 個 `Chunk`。
   - 涉及檔案：`src/retriever.py`
 
-- [ ] **Step 4：防幻覺生成模組（`src/generator.py`）**
+- [x] **Step 4：防幻覺生成模組（`src/generator.py`）**
   - 具體做法：將檢索到的 `Chunk` 連同頁碼組裝成 Prompt，呼叫 `gemini-3.8-flash` 並使用 Structured Outputs 對應 `AskResponse`。Prompt 必須嚴格規定：「僅能依據提供的原文回答；若原文無答案，必須將 `is_abstained` 設為 `True` 並回覆『文件中查無相關資訊』」。
   - 涉及檔案：`src/generator.py`
 
@@ -62,7 +63,7 @@
     - 錯誤處理：將各模組例外轉為清楚的 HTTP 狀態碼（400 / 409 / 413 / 503 / 500），不暴露內部堆疊追蹤。
   - 涉及檔案：`src/main.py`
 
-- [ ] **Step 6：基礎測試腳本（`tests/test_pipeline.py`）**
+- [x] **Step 6：基礎測試腳本（`tests/test_pipeline.py`）**
   - 具體做法：撰寫測試腳本，驗證：(1) 切塊功能是否正確保留頁碼；(2) 針對文件內容提問能回傳帶頁碼的答案；(3) 針對文件外無關問題（例如「明天台北天氣如何？」）能正確觸發拒答（`is_abstained == True`）。
   - 涉及檔案：`tests/test_pipeline.py`
 
@@ -86,9 +87,20 @@
 
 ## 6. 執行紀錄與卡關回報 (由 Antigravity 填寫)
 
-- **完成進度**：Step 5（`src/main.py`）已完成並通過離線冒煙測試（注入假的 Embedding / 生成函式，未呼叫真實 API）。
+- **完成進度**：Step 1 ~ Step 6 已全部完成，`src/retriever.py` 已優化 429 限流長退避（15 秒 / 30 秒）與批次間 1 秒間隔；`tests/test_pipeline.py` 10 項離線測試全數通過（未讀取 `.env` 或呼叫真實 API）。
 - **遇到的問題 / 需人類確認的事項**：
   - （Step 3 回報時發現）第 3 節有兩個重複的 Step 4（`gemini-3.5-flash-lite` 與 `gemini-3.8-flash`）。
     - ✅ 已解決（2026-12-07）：依使用者指示保留 `gemini-3.8-flash` 版本，已刪除重複段落。
   - （Step 4 回報時發現）第 3 節缺少 Step 5（`src/main.py`）。
     - ✅ 已解決（2026-12-07）：依使用者指示補回 Step 5（FastAPI 後端服務）。
+
+- [ ] **Step 7：現代 FinTech 前端介面（`static/index.html` 與 `src/main.py`）**
+  - **視覺風格**：臨摹 Stripe / 現代 FinTech 風格，使用 Tailwind CSS CDN 與原生 JavaScript（不引入 Node.js 建置流程）。
+  - **日夜雙模式（Light / Dark Mode）**：
+    - 右上角提供切換按鈕，並以 `localStorage` 記住使用者偏好。
+    - **白天模式**：清爽灰白底（`#F6F9FC`）、純白卡片、深海藍主色（`#0A2540`）搭配金融藍按鈕（`#635BFF` 或 `#0F62FE`）。
+    - **深夜模式**：深岩灰底（`#0B1120`）、微光細邊框（`#1E293B`）、高對比文字與柔和藍綠高亮。
+  - **操作流程（左右雙欄）**：
+    - **左欄（文件管理）**：拖曳／點擊上傳 PDF（顯示 10MB 限制）、上傳進度與狀態卡片（檔名、有效頁數、切塊數）、一鍵點擊的「建議提問」晶片按鈕。
+    - **右欄（問答與引用）**：乾淨的對話視窗、回答下方以折疊或獨立卡片顯示「來源頁碼與原文摘錄」；若 `is_abstained == true`，改以琥珀色／安全提示框標示「文件中查無相關資訊」。
+  - **後端對接**：在 `src/main.py` 新增 `GET /` 路由回傳 `static/index.html`，保留 `/docs` 供開發者測試。
