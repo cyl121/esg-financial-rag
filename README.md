@@ -16,21 +16,25 @@
 在金融財報與 ESG 永續報告問答場景中，傳統純向量 RAG 常面臨兩大痛點：**精確數字／專有名詞（如 `12,345 tCO2e`、`範疇一`）容易漏檢**，以及 **大型語言模型在原文找不到答案時傾向自行臆測（幻覺）**。本專案針對上述痛點設計了完整端對端防線：
 
 ### 1. 金融／ESG PDF 專項解析與頁碼精準保留
+
 - 使用 `pypdf` 逐頁擷取文字並正規化多餘空白與換行，自動略過空白頁與純掃描圖片頁，不讓後續頁碼偏移。
 - 採固定 **500 字切塊、100 字重疊** 策略，確保跨句數據不被截斷；每一個 `Chunk` 皆嚴格保留來源純檔名與 **1-based 對應紙本頁碼**。
 
 ### 2. BM25 + `gemini-embedding-2` 混合檢索（RRF 融合排序）
+
 - **財報專用中英數分詞（`rank-bm25`）**：英文與數值以整詞保留（含小數、百分比與單位如 `tCO2e`），並同時索引**含千分位與去千分位**數值（如 `12,345` 與 `12345` 皆可命中）；中文則同時建立單字與相鄰雙字詞（Bigram）索引。
 - **語意向量檢索（`gemini-embedding-2`）**：採用官方建議的 **768 維** 輸出與任務前綴格式（文件 `title: {檔名} | text: {內容}`、查詢 `task: question answering | query: {問題}`），經 **L2 正規化** 後以 `numpy` 內積高效計算餘弦相似度。
 - **RRF（Reciprocal Rank Fusion）倒數排名融合**：以公式 `score = Σ 1 / (60 + rank)` 融合兩路候選池排名，無需調校異質分數尺度即可兼顧專有名詞命中與口語理解；若查詢時向量服務異常，系統會自動**優雅降級（Graceful Degradation）**為純 BM25 檢索，維持服務可用性。
 
 ### 3. `gemini-3.8-flash` 結構化輸出與雙重防幻覺查核
+
 - **第一道防線（System Prompt + Structured Outputs）**：生成溫度固定設為 `0.0`，透過 `google-genai` SDK 的 `response_schema=AskResponse` 強制模型輸出標準 JSON；系統指令明確限定只能依據 `<documents>` 標籤內的原文回答，並防範文件內容夾帶的 Prompt Injection 指令。
 - **第二道防線（Pydantic 驗證 + 逐字引用核對 `_verify_citations`）**：
   - `AskResponse` 驗證器強制「非拒答必有答案且至少附帶一筆引用；拒答則強制清除引用」。
   - 後端進一步核對每一筆引用的 `page` 是否真實存在於檢索切塊中，且去空白後的 `excerpt` 必須為該頁原文的**逐字子字串**。任何編造頁碼或竄改文字的引用皆會被剔除；若所有引用均未通過查核，系統立即強制改為標準拒答（`is_abstained: true`，回覆「`文件中查無相關資訊`」）。
 
 ### 4. 資安防護與工程韌性設計
+
 - **防路徑穿越（Path Traversal）與上傳防呆**：`sanitize_filename` 與 `Chunk` 模型雙重阻擋 `/`、`\`、`..` 路徑符號；`POST /upload` 驗證 `.pdf` 副檔名、`%PDF` 檔案魔術位元組（Magic Bytes）與 1,000 頁上限，並以 **1 MB 分段讀取**嚴格控管 **10 MB 檔案上限**（超限立即中止回 `HTTP 413`），避免惡意大檔耗盡記憶體。
 - **前端全面防 XSS**：前端介面所有動態文字（檔名、提問、AI 回答、引用頁碼、原文摘錄、錯誤訊息）一律透過 `document.createElement` 與 `textContent` 渲染，完全不使用 `innerHTML` 拼接外部資料。
 - **429 限流長退避重試與批次節流**：`GeminiEmbedder` 以每批 **50 個切塊** 呼叫 API，多批次間自動間隔 **1 秒** 錯開請求（單批查詢不額外延遲）；若遇到 `429 / RESOURCE_EXHAUSTED` 限流，自動改用 **15 秒 → 30 秒** 長退避重試（一般暫時性錯誤維持 1 秒 → 2 秒短退避），顯著提升免費額度環境下的索引建立成功率。
@@ -77,7 +81,7 @@ flowchart TD
 | :---: | :---: |
 | ![FinRAG 白天模式介面](docs/images/demo-light.png) | ![FinRAG 深夜模式介面](docs/images/demo-dark.png) |
 
-> 提示：可於本機啟動服務後擷取實際畫面，將截圖儲存至 `docs/images/demo-light.png` 與 `docs/images/demo-dark.png` 即可自動顯示。
+>
 
 ---
 
@@ -135,12 +139,14 @@ fin-rag-api/
 ## 本機快速啟動指南
 
 ### 環境需求
+
 - **Python 3.10 以上**
 - 一組有效的 **Google Gemini API Key**
 
 ### 1. 建立虛擬環境並安裝套件
 
 **Windows（PowerShell）：**
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -148,6 +154,7 @@ pip install -r requirements.txt
 ```
 
 **macOS / Linux：**
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
@@ -155,38 +162,48 @@ pip install -r requirements.txt
 ```
 
 ### 2. 設定環境變數
+
 將 `.env.example` 複製為 `.env`，並將裡面的 `your_gemini_api_key_here` 替換為您的實際 Gemini API Key：
 
 **Windows（PowerShell）：**
+
 ```powershell
 Copy-Item .env.example .env
 ```
 
 **macOS / Linux：**
+
 ```bash
 cp .env.example .env
 ```
 
 編輯 `.env`：
+
 ```env
 GEMINI_API_KEY=您的實際金鑰
 ```
 
 ### 3. 啟動服務
+
 ```bash
 uvicorn src.main:app --reload
 ```
+
 啟動成功後，開啟瀏覽器前往：
+
 - **現代 FinTech 前端介面**：`http://127.0.0.1:8000`
 - **Swagger API 測試介面**：`http://127.0.0.1:8000/docs`
 
 > **Windows 連接埠被佔用提示**：若啟動時遇到 `8000` 埠已被其他程式佔用（例如出現 `WinError 10013` 或 `10048` 錯誤），請改用 `--port 8001` 啟動：
+>
 > ```powershell
 > uvicorn src.main:app --reload --port 8001
 > ```
+>
 > 啟動後改開啟 `http://127.0.0.1:8001` 與 `http://127.0.0.1:8001/docs` 即可。
 
 ### 4. 執行自動化測試
+
 本專案使用 Python 內建 `unittest`，全數 10 項測試皆採**記憶體內建 PDF 與離線模擬函式**，不讀取 `.env`、不消耗任何 Gemini API 額度：
 
 ```bash
@@ -194,6 +211,7 @@ python -m unittest -v tests/test_pipeline.py
 ```
 
 或直接執行腳本：
+
 ```bash
 python tests/test_pipeline.py
 ```
