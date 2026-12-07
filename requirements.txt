@@ -1,0 +1,10 @@
+# fin-rag-api dependencies (restricted to the list in docs/plan.md section 2)
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+pypdf>=4.0
+rank-bm25>=0.2.2
+numpy>=1.26
+pydantic>=2.6
+python-dotenv>=1.0
+google-genai>=1.0

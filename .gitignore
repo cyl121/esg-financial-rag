@@ -1,0 +1,12 @@
+# 機密金鑰（絕對不可上傳）
+.env
+*.env
+
+# Python 暫存與虛擬環境
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 測試用財報 PDF（避免大型檔案把 GitHub Repo 撐爆）
+data/*.pdf
