@@ -1,5 +1,7 @@
 # FinRAG API — 金融／ESG 文件混合檢索與防幻覺問答系統
 
+[![Pipeline Tests](https://github.com/cyl121/esg-financial-rag/actions/workflows/test.yml/badge.svg)](https://github.com/cyl121/esg-financial-rag/actions/workflows/test.yml)
+
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688?logo=fastapi&logoColor=white)
 ![Gemini](https://img.shields.io/badge/Gemini-3.8--flash%20%7C%20embedding--2-4285F4?logo=google&logoColor=white)
