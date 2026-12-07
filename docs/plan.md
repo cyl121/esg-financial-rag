@@ -43,11 +43,11 @@
   - 具體做法：建立 `requirements.txt`；在 `src/schemas.py` 用 Pydantic 定義 `Chunk`（含 `text`, `page`, `source`）、`AskRequest`（`question`, `top_k`）與 `AskResponse`（`answer`, `is_abstained`, `citations` 列表含頁碼與原文摘錄）。
   - 涉及檔案：`requirements.txt`、`src/schemas.py`
 
-- [x] **Step 2：PDF 解析與頁碼切塊（`src/ingestion.py`）**
+- [ ] **Step 2：PDF 解析與頁碼切塊（`src/ingestion.py`）**
   - 具體做法：使用 `pypdf` 逐頁讀取 PDF，將每頁文字依固定字數（例如 500 字、重疊 100 字）切塊，並確保每個 `Chunk` 都精準保留來源檔名與頁碼（1-based）。需處理空白頁與檔案毀損例外。
   - 涉及檔案：`src/ingestion.py`
 
-- [x] **Step 3：混合檢索核心（`src/retriever.py`）**
+- [ ] **Step 3：混合檢索核心（`src/retriever.py`）**
   - 具體做法：實作 `HybridRetriever` 類別。同時建立 BM25 索引（以簡單中英文分詞處理）與向量索引（呼叫 Gemini Embedding API 並以 `numpy` 計算餘弦相似度）。查詢時以 RRF（Reciprocal Rank Fusion）合併兩者分數，回傳前 `top_k` 個 `Chunk`。
   - 涉及檔案：`src/retriever.py`
 
@@ -85,4 +85,3 @@
 
 - **完成進度**：
 - **遇到的問題 / 需人類確認的事項**：
-  - （Step 3 回報時發現）第 3 節有兩個重複的 Step 4，生成模型分別寫 `gemini-3.5-flash-lite` 與 `gemini-3.8-flash`；第 2 節寫的是 `gemini-3.8-flash`。請確認 Step 4 要用哪一個，並刪除多餘的那段。
