@@ -52,12 +52,15 @@
   - 涉及檔案：`src/retriever.py`
 
 - [ ] **Step 4：防幻覺生成模組（`src/generator.py`）**
-  - 具體做法：將檢索到的 `Chunk` 連同頁碼組裝成 Prompt，呼叫 `gemini-3.5-flash-lite` 並使用 Structured Outputs 對應 `AskResponse`。Prompt 必須嚴格規定：「僅能依據提供的原文回答；若原文無答案，必須將 `is_abstained` 設為 `True` 並回覆『文件中查無相關資訊』」。
-  - 涉及檔案：`src/generator.py`
-
-- [ ] **Step 4：防幻覺生成模組（`src/generator.py`）**
   - 具體做法：將檢索到的 `Chunk` 連同頁碼組裝成 Prompt，呼叫 `gemini-3.8-flash` 並使用 Structured Outputs 對應 `AskResponse`。Prompt 必須嚴格規定：「僅能依據提供的原文回答；若原文無答案，必須將 `is_abstained` 設為 `True` 並回覆『文件中查無相關資訊』」。
   - 涉及檔案：`src/generator.py`
+
+- [x] **Step 5：FastAPI 後端服務（`src/main.py`）**
+  - 具體做法：建立 FastAPI 應用程式，啟動時統一呼叫 `load_dotenv()` 載入環境變數，並串接 Step 2 ~ Step 4 的模組。
+    - `POST /upload`：只接受 `.pdf` 副檔名、檔案大小上限 10MB（分段讀取，超過即中止，避免記憶體耗盡），檔名只保留純檔名以防路徑穿越；解析切塊後建立混合檢索索引。
+    - `POST /ask`：接收 `AskRequest`，先以混合檢索取得 `top_k` 個切塊，再交由生成模組回答，回傳 `AskResponse`。
+    - 錯誤處理：將各模組例外轉為清楚的 HTTP 狀態碼（400 / 409 / 413 / 503 / 500），不暴露內部堆疊追蹤。
+  - 涉及檔案：`src/main.py`
 
 - [ ] **Step 6：基礎測試腳本（`tests/test_pipeline.py`）**
   - 具體做法：撰寫測試腳本，驗證：(1) 切塊功能是否正確保留頁碼；(2) 針對文件內容提問能回傳帶頁碼的答案；(3) 針對文件外無關問題（例如「明天台北天氣如何？」）能正確觸發拒答（`is_abstained == True`）。
@@ -83,5 +86,9 @@
 
 ## 6. 執行紀錄與卡關回報 (由 Antigravity 填寫)
 
-- **完成進度**：
+- **完成進度**：Step 5（`src/main.py`）已完成並通過離線冒煙測試（注入假的 Embedding / 生成函式，未呼叫真實 API）。
 - **遇到的問題 / 需人類確認的事項**：
+  - （Step 3 回報時發現）第 3 節有兩個重複的 Step 4（`gemini-3.5-flash-lite` 與 `gemini-3.8-flash`）。
+    - ✅ 已解決（2026-12-07）：依使用者指示保留 `gemini-3.8-flash` 版本，已刪除重複段落。
+  - （Step 4 回報時發現）第 3 節缺少 Step 5（`src/main.py`）。
+    - ✅ 已解決（2026-12-07）：依使用者指示補回 Step 5（FastAPI 後端服務）。
